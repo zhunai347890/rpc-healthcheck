@@ -1,0 +1,2 @@
+# Keep dependencies minimal and auditable.
+# Add project-specific packages here.

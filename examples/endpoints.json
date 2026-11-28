@@ -1,0 +1,3 @@
+[
+  { "name": "sepolia-public", "url": "https://rpc.sepolia.org", "expected_chain_id": 11155111 }
+]
