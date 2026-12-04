@@ -1,0 +1,7 @@
+[
+  { "name": "ethereum-sepolia", "url": "https://ethereum-sepolia-rpc.publicnode.com", "expected_chain_id": 11155111 },
+  { "name": "base-sepolia", "url": "https://base-sepolia-rpc.publicnode.com", "expected_chain_id": 84532 },
+  { "name": "arbitrum-sepolia", "url": "https://arbitrum-sepolia-rpc.publicnode.com", "expected_chain_id": 421614 },
+  { "name": "optimism-sepolia", "url": "https://optimism-sepolia-rpc.publicnode.com", "expected_chain_id": 11155420 },
+  { "name": "polygon-amoy", "url": "https://polygon-amoy-bor-rpc.publicnode.com", "expected_chain_id": 80002 }
+]

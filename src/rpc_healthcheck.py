@@ -1,10 +1,16 @@
-"""Read-only RPC endpoint health checker."""
+"""Read-only multi-chain RPC endpoint health checker.
+
+Sends only `eth_chainId` — no transaction methods, no wallet state, no secrets.
+Suitable for cron / CI health gates via its exit code.
+"""
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -26,33 +32,99 @@ class CheckResult:
 
 
 def check(ep: Endpoint, timeout: float = 5.0) -> CheckResult:
-    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode()
-    req = urllib.request.Request(ep.url, data=payload, headers={"Content-Type": "application/json"})
+    """Probe one endpoint with a read-only eth_chainId call."""
+    payload = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}
+    ).encode()
+    req = urllib.request.Request(
+        ep.url, data=payload, headers={"Content-Type": "application/json"}
+    )
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         latency = round((time.time() - t0) * 1000, 1)
         chain_hex = str(body.get("result", ""))
-        ok = int(chain_hex, 16) == ep.expected_chain_id if chain_hex else False
-        return CheckResult(ep.name, ok, chain_hex, latency, "ok" if ok else "chain id mismatch")
+        try:
+            ok = int(chain_hex, 16) == ep.expected_chain_id if chain_hex else False
+        except ValueError:
+            ok = False
+        detail = "ok" if ok else "chain id mismatch"
+        return CheckResult(ep.name, ok, chain_hex, latency, detail)
     except Exception as exc:
         return CheckResult(ep.name, False, None, None, type(exc).__name__)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="RPC endpoint health checker")
+def check_all(
+    endpoints: list[Endpoint], timeout: float = 5.0, workers: int = 4
+) -> list[CheckResult]:
+    """Check endpoints concurrently; preserve input order in the result."""
+    results: list[CheckResult | None] = [None] * len(endpoints)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {pool.submit(check, ep, timeout): i for i, ep in enumerate(endpoints)}
+        for fut in as_completed(futures):
+            results[futures[fut]] = fut.result()
+    return [r for r in results if r is not None]
+
+
+def render_text(results: list[CheckResult]) -> str:
+    """Human-readable table for terminal use."""
+    lines = [f"{'ENDPOINT':<22} {'STATUS':<8} {'LATENCY':>10}  DETAIL"]
+    lines.append("-" * 62)
+    for r in results:
+        status = "OK" if r.ok else "FAIL"
+        latency = f"{r.latency_ms:.0f} ms" if r.latency_ms is not None else "-"
+        lines.append(f"{r.name:<22} {status:<8} {latency:>10}  {r.detail}")
+    healthy = sum(1 for r in results if r.ok)
+    lines.append("-" * 62)
+    lines.append(f"{healthy}/{len(results)} endpoints healthy")
+    return "\n".join(lines)
+
+
+def load_endpoints(path: Path) -> list[Endpoint]:
+    """Load and validate an endpoint config file."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("config must be a JSON array")
+    return [Endpoint(**item) for item in raw]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Multi-chain RPC endpoint health checker")
     parser.add_argument("--config", default="examples/endpoints.json")
-    args = parser.parse_args()
+    parser.add_argument("--timeout", type=float, default=5.0, help="per-request timeout in seconds")
+    parser.add_argument("--workers", type=int, default=4, help="concurrent probe count")
+    parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument(
+        "--strict", action="store_true", help="exit 1 if any endpoint is unhealthy"
+    )
+    args = parser.parse_args(argv)
+
     path = Path(args.config)
     if not path.exists():
-        print("No config. See examples/endpoints.json")
-        return
-    endpoints = [Endpoint(**x) for x in json.loads(path.read_text(encoding="utf-8"))]
-    results = [check(ep) for ep in endpoints]
-    print(json.dumps({"checked": len(results), "healthy": sum(1 for r in results if r.ok),
-                      "results": [asdict(r) for r in results]}, indent=2, ensure_ascii=False))
+        print(f"Config not found: {path}\nSee examples/endpoints.json", file=sys.stderr)
+        return 2
+    try:
+        endpoints = load_endpoints(path)
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        print(f"Invalid config: {exc}", file=sys.stderr)
+        return 2
+
+    results = check_all(endpoints, timeout=args.timeout, workers=args.workers)
+    if args.format == "json":
+        print(json.dumps({
+            "checked": len(results),
+            "healthy": sum(1 for r in results if r.ok),
+            "results": [asdict(r) for r in results],
+        }, indent=2, ensure_ascii=False))
+    else:
+        print(render_text(results))
+
+    unhealthy = sum(1 for r in results if not r.ok)
+    if args.strict and unhealthy:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

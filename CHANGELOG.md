@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [0.2.0] - 2026-12-04
+
+### Added
+- Concurrent probing via `--workers` (default 4) with input-order preservation.
+- `--timeout`, `--format text|json` and `--strict` (CI health-gate exit code).
+- Human-readable table renderer and `load_endpoints()` config validation.
+- Ready-to-use `examples/testnets.json` covering 5 public testnet RPCs.
+- Tests for the renderer and config loader (5 tests total, all passing).
+
+### Fixed
+- README quick-start command referenced a non-existent `src/healthcheck.py`; now `src/rpc_healthcheck.py`.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added
