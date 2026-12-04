@@ -3,6 +3,17 @@
 All notable changes to this project are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [0.2.1] - 2026-12-04
+
+### Added
+- `${VAR}` environment-variable references in endpoint URLs, so authenticated RPC keys stay out of config files. Unset variables fail with a config error (exit 2).
+
+### Fixed
+- JSON-RPC error responses were reported as "chain id mismatch"; they now report the actual RPC error message.
+- Non-JSON responses (e.g. an HTML reverse-proxy page) now report "invalid JSON response" instead of an opaque exception name.
+- README example output refreshed from a live 5/5 healthy run; documented the environment-variable workflow.
+- Tests extended from 5 to 9 (offline mocks only, no network calls).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

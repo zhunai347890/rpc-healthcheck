@@ -7,12 +7,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env(value: str) -> str:
+    """Expand ${VAR} references; fail fast when a referenced variable is unset."""
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in os.environ:
+            raise ValueError(f"environment variable {name} is not set")
+        return os.environ[name]
+
+    return _ENV_REF.sub(replace, value)
 
 
 @dataclass
@@ -42,8 +57,18 @@ def check(ep: Endpoint, timeout: float = 5.0) -> CheckResult:
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read().decode("utf-8")
         latency = round((time.time() - t0) * 1000, 1)
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return CheckResult(ep.name, False, None, latency, "invalid JSON response")
+        if not isinstance(body, dict):
+            return CheckResult(ep.name, False, None, latency, "unexpected response shape")
+        error = body.get("error")
+        if error:
+            message = error.get("message", "unknown error") if isinstance(error, dict) else str(error)
+            return CheckResult(ep.name, False, None, latency, f"rpc error: {str(message)[:120]}")
         chain_hex = str(body.get("result", ""))
         try:
             ok = int(chain_hex, 16) == ep.expected_chain_id if chain_hex else False
@@ -86,7 +111,16 @@ def load_endpoints(path: Path) -> list[Endpoint]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
         raise ValueError("config must be a JSON array")
-    return [Endpoint(**item) for item in raw]
+    endpoints = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("each endpoint must be an object")
+        entry = dict(item)
+        url = entry.get("url")
+        if isinstance(url, str):
+            entry["url"] = expand_env(url)
+        endpoints.append(Endpoint(**entry))
+    return endpoints
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -44,14 +44,16 @@ Example terminal output:
 ```text
 ENDPOINT               STATUS      LATENCY  DETAIL
 --------------------------------------------------------------
-ethereum-sepolia       OK             142 ms  ok
-base-sepolia           OK              98 ms  ok
-arbitrum-sepolia       OK             211 ms  ok
-optimism-sepolia       OK             187 ms  ok
-polygon-amoy           FAIL              -  timeout
+ethereum-sepolia       OK             616 ms  ok
+base-sepolia           OK             495 ms  ok
+arbitrum-sepolia       OK             369 ms  ok
+optimism-sepolia       OK             494 ms  ok
+polygon-amoy           OK             363 ms  ok
 --------------------------------------------------------------
-4/5 endpoints healthy
+5/5 endpoints healthy
 ```
+
+Example above is a real run against `examples/testnets.json` (2026-12-04); latency varies by network.
 
 ## Configuration
 
@@ -71,7 +73,26 @@ JSON array of endpoints:
 - `url`: HTTPS JSON-RPC endpoint
 - `expected_chain_id`: decimal chain ID (see [chainlist.org](https://chainlist.org/))
 
-See [`examples/testnets.json`](examples/testnets.json) for a ready-to-use multi-chain config. For authenticated provider URLs, use environment variables in your own wrapper — never commit them.
+See [`examples/testnets.json`](examples/testnets.json) for a ready-to-use multi-chain config.
+
+**Authenticated providers / 认证型节点**: put the secret in an environment variable and reference it as `${VAR}` in the config — no key is ever stored in the file. An unset variable fails fast with a config error (exit code 2).
+
+```json
+[
+  {
+    "name": "sepolia-private",
+    "url": "https://sepolia.example.org/v3/${RPC_API_KEY}",
+    "expected_chain_id": 11155111
+  }
+]
+```
+
+```bash
+export RPC_API_KEY="your-key-here"   # set in your shell / CI secret store, never in the repo
+python src/rpc_healthcheck.py --config endpoints.json
+```
+
+通过环境变量注入密钥（CI 用 Secret 存储），配置文件里只保留占位符；变量未设置时直接报错退出，不会带着残缺 URL 去请求。
 
 ## Options
 
