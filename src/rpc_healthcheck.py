@@ -9,14 +9,46 @@ import argparse
 import json
 import os
 import re
+import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
+from http import HTTPStatus
 from pathlib import Path
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def describe_exception(exc: Exception, timeout: float = 5.0) -> str:
+    """Turn a network exception into a short, readable, leak-free detail string.
+
+    A health checker is only useful if the failure reason is legible: callers
+    need to tell a rate limit (429) from a server error (5xx), a timeout, or a
+    DNS failure. This never echoes the request URL or any server-controlled
+    text, so an API key embedded in an authenticated RPC URL cannot leak into
+    logs or the JSON output.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        # Use the phrase from the local standard library, not the server's
+        # reason phrase (server-supplied text could contain a URL).
+        try:
+            phrase = HTTPStatus(exc.code).phrase
+        except ValueError:
+            phrase = ""
+        return f"HTTP {exc.code}" + (f" {phrase}" if phrase else "")
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return f"timeout after {timeout:g}s"
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return f"timeout after {timeout:g}s"
+        if isinstance(reason, OSError) and reason.errno is not None:
+            return f"connection error ({type(reason).__name__}, errno {reason.errno})"
+        return f"connection error ({type(reason).__name__})"
+    return type(exc).__name__
 
 
 def expand_env(value: str) -> str:
@@ -77,7 +109,7 @@ def check(ep: Endpoint, timeout: float = 5.0) -> CheckResult:
         detail = "ok" if ok else "chain id mismatch"
         return CheckResult(ep.name, ok, chain_hex, latency, detail)
     except Exception as exc:
-        return CheckResult(ep.name, False, None, None, type(exc).__name__)
+        return CheckResult(ep.name, False, None, None, describe_exception(exc, timeout))
 
 
 def check_all(

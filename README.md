@@ -106,6 +106,11 @@ python src/rpc_healthcheck.py --config endpoints.json
 
 Exit codes: `0` = success, `1` = unhealthy endpoint in strict mode, `2` = config error.
 
+**Failure details**: the `DETAIL` column (also the JSON `detail` field) reports a readable reason —
+`HTTP 429 Too Many Requests`, `HTTP 503 Service Unavailable`, `timeout after 5s`,
+`connection error (gaierror, errno -3)`, or a JSON-RPC error message. Server-controlled text and
+URLs are never echoed, so an API key in an authenticated RPC URL cannot leak into logs.
+
 ## Use with cron
 
 ```cron

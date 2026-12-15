@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [0.2.3] - 2026-12-15
+
+### Fixed
+- Network failures now report a legible reason instead of a bare exception class name: HTTP status + standard phrase (e.g. `HTTP 429 Too Many Requests`), `timeout after Ns`, or `connection error (...)`. Previously all failures showed only `HTTPError` / `URLError` / `TimeoutError`, which hid rate limits and server errors.
+- Diagnostics never echo the request URL or server-controlled text, so an API key embedded in an authenticated RPC URL cannot leak into logs or JSON output.
+- Tests extended from 9 to 15 (offline mocks only, no network calls).
+
 ## [0.2.2] - 2026-12-13
 
 ### Added

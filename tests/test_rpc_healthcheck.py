@@ -1,12 +1,21 @@
 """Unit tests for RPC checker data models and helpers (no network calls)."""
 import json
 import os
+import socket
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-from src.rpc_healthcheck import CheckResult, Endpoint, check, load_endpoints, render_text
+from src.rpc_healthcheck import (
+    CheckResult,
+    Endpoint,
+    check,
+    describe_exception,
+    load_endpoints,
+    render_text,
+)
 
 
 class _FakeResponse:
@@ -113,6 +122,49 @@ class TestResponseHandling(unittest.TestCase):
             result = check(Endpoint("bad", "https://example.invalid/rpc", 1))
         self.assertFalse(result.ok)
         self.assertEqual(result.detail, "invalid JSON response")
+
+
+class TestErrorDiagnostics(unittest.TestCase):
+    """Network failures must report a legible reason, never a bare class name."""
+
+    def test_http_error_reports_status_and_standard_phrase(self):
+        exc = urllib.error.HTTPError(
+            "https://rpc.example/v3/SECRET", 429, "server-controlled text", {}, None
+        )
+        detail = describe_exception(exc, 5.0)
+        self.assertIn("HTTP 429", detail)
+        self.assertIn("Too Many Requests", detail)
+        # Neither the URL nor the server-controlled message may leak.
+        self.assertNotIn("SECRET", detail)
+        self.assertNotIn("server-controlled", detail)
+
+    def test_http_error_unknown_code_has_no_server_text(self):
+        exc = urllib.error.HTTPError("https://rpc.example", 599, "SECRET", {}, None)
+        self.assertEqual(describe_exception(exc), "HTTP 599")
+
+    def test_timeout_reports_duration(self):
+        self.assertEqual(describe_exception(TimeoutError(), 7.0), "timeout after 7s")
+        self.assertEqual(describe_exception(socket.timeout(), 2.5), "timeout after 2.5s")
+
+    def test_urlerror_timeout_is_recognized(self):
+        exc = urllib.error.URLError(socket.timeout())
+        self.assertEqual(describe_exception(exc, 3.0), "timeout after 3s")
+
+    def test_urlerror_dns_failure_reports_connection_error(self):
+        exc = urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution"))
+        detail = describe_exception(exc, 5.0)
+        self.assertIn("connection error", detail)
+        self.assertIn("gaierror", detail)
+        self.assertIn("-3", detail)
+        self.assertNotIn("name resolution", detail)
+
+    def test_check_uses_diagnostics_for_http_failure(self):
+        exc = urllib.error.HTTPError("https://rpc.example/KEY", 503, "", {}, None)
+        with patch("src.rpc_healthcheck.urllib.request.urlopen", side_effect=exc):
+            result = check(Endpoint("down", "https://rpc.example/KEY", 1), timeout=1.0)
+        self.assertFalse(result.ok)
+        self.assertIn("HTTP 503", result.detail)
+        self.assertNotIn("KEY", result.detail)
 
 
 if __name__ == "__main__":
