@@ -3,6 +3,23 @@
 All notable changes to this project are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [0.2.4] - 2026-12-25
+
+### Fixed
+- A quoted numeric chain id in the config (e.g. `"expected_chain_id": "11155111"`) made every probe report `chain id mismatch` even on a healthy endpoint. Numeric strings are now converted; anything that is not a positive integer fails with exit 2 and names the offending entry.
+- Chain-id mismatches now show both values: `chain id mismatch (expected 1, got 11155111)` instead of a bare `chain id mismatch`, so you can see which chain the URL actually serves.
+- A response with no `result` is reported as `missing result in response` rather than a false mismatch; a non-hex `result` is reported as `invalid chain id in response` without echoing it.
+- `--timeout 0` / negative values produced `BlockingIOError` / bare `ValueError`; timeouts must now be > 0, and `--workers` must be >= 1, else exit 2 with a clear message.
+- `TIMEOUT_SECONDS` from `.env.example` was never read; it now supplies the default timeout and is validated. The flag still wins.
+- README no longer claims server text is never echoed: HTTP phrases come from the local `HTTPStatus` table, but JSON-RPC error messages are shown (truncated to 120 chars) because they are the key diagnostic.
+
+### Changed
+- Requests now send `User-Agent: rpc-healthcheck/<version>`. Verified 2026-12-25: `sepolia.drpc.org` and `1rpc.io/sepolia` return `HTTP 403` to Python's default `Python-urllib` agent and `200` with this header, so the checker previously failed on working endpoints.
+- `examples/endpoints.json` now points at `https://sepolia.drpc.org`; the old `rpc.sepolia.org` returns HTTP 404 for JSON-RPC calls. A bare `python src/rpc_healthcheck.py` is healthy again.
+- Config validation up front: unknown fields are rejected by name, names must be non-empty, and URLs must be `http://` or `https://` (`file://` configs were previously fetched from local disk).
+- An empty endpoint array is now a config error (exit 2); previously `--strict` exited 0 after checking nothing.
+- Tests extended from 15 to 35 (offline mocks and temp config files only); new tests pin the `User-Agent` header, assert only `eth_chainId` is sent, and load both shipped example configs.
+
 ## [0.2.3] - 2026-12-15
 
 ### Fixed

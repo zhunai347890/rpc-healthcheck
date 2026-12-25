@@ -14,6 +14,10 @@ An RPC endpoint can be down, slow, or silently serving the wrong chain. This too
 
 No API keys, no wallet, no dependencies beyond the Python standard library.
 
+Requests send a descriptive `User-Agent` (`rpc-healthcheck/<version>`). Several public providers sit
+behind WAF rules that answer Python's default `Python-urllib/3.x` agent with `HTTP 403` — for example
+`sepolia.drpc.org` and `1rpc.io/sepolia` both returned 403 before this header was added and 200 after.
+
 ## Features
 
 - **Multi-chain**: check Ethereum, Base, Arbitrum, Optimism, Polygon and any EVM chain in one run.
@@ -44,16 +48,16 @@ Example terminal output:
 ```text
 ENDPOINT               STATUS      LATENCY  DETAIL
 --------------------------------------------------------------
-ethereum-sepolia       OK             616 ms  ok
-base-sepolia           OK             495 ms  ok
-arbitrum-sepolia       OK             369 ms  ok
-optimism-sepolia       OK             494 ms  ok
-polygon-amoy           OK             363 ms  ok
+ethereum-sepolia       OK             727 ms  ok
+base-sepolia           OK            1158 ms  ok
+arbitrum-sepolia       OK             969 ms  ok
+optimism-sepolia       OK             974 ms  ok
+polygon-amoy           OK             929 ms  ok
 --------------------------------------------------------------
 5/5 endpoints healthy
 ```
 
-Example above is a real run against `examples/testnets.json` (2026-12-04); latency varies by network.
+Example above is a real run against `examples/testnets.json` (2026-12-25); latency varies by network.
 
 ## Configuration
 
@@ -69,9 +73,16 @@ JSON array of endpoints:
 ]
 ```
 
-- `name`: label shown in the report
-- `url`: HTTPS JSON-RPC endpoint
-- `expected_chain_id`: decimal chain ID (see [chainlist.org](https://chainlist.org/))
+- `name`: label shown in the report (required, non-empty)
+- `url`: `https://` or `http://` JSON-RPC endpoint (other schemes such as `file://` are rejected)
+- `expected_chain_id`: decimal chain ID as an integer (see [chainlist.org](https://chainlist.org/)); a quoted numeric string like `"11155111"` is accepted and converted
+
+Unknown fields are rejected instead of silently ignored, and an empty array is a config error — a
+mistyped key or an empty endpoint list can never make `--strict` pass without probing anything.
+
+The bundled default `examples/endpoints.json` probes `https://sepolia.drpc.org` (chain 11155111), so
+`python src/rpc_healthcheck.py` with no arguments works out of the box. `rpc.sepolia.org`, which the
+example used previously, stopped answering JSON-RPC (HTTP 404 as of 2026-12-25).
 
 See [`examples/testnets.json`](examples/testnets.json) for a ready-to-use multi-chain config.
 
@@ -99,17 +110,33 @@ python src/rpc_healthcheck.py --config endpoints.json
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--config` | `examples/endpoints.json` | Path to endpoint JSON |
-| `--timeout` | `5.0` | Per-request timeout in seconds |
-| `--workers` | `4` | Concurrent probe count |
+| `--timeout` | `5.0` (or `TIMEOUT_SECONDS` env) | Per-request timeout in seconds; must be > 0. The flag overrides the env var |
+| `--workers` | `4` | Concurrent probe count; must be >= 1 |
 | `--format` | `text` | `text` or `json` |
 | `--strict` | off | Exit 1 when any endpoint is unhealthy |
 
-Exit codes: `0` = success, `1` = unhealthy endpoint in strict mode, `2` = config error.
+Exit codes: `0` = success, `1` = unhealthy endpoint in strict mode, `2` = config or option error
+(missing/unreadable config, invalid field, empty endpoint list, non-http(s) URL, non-positive timeout or workers).
 
-**Failure details**: the `DETAIL` column (also the JSON `detail` field) reports a readable reason —
-`HTTP 429 Too Many Requests`, `HTTP 503 Service Unavailable`, `timeout after 5s`,
-`connection error (gaierror, errno -3)`, or a JSON-RPC error message. Server-controlled text and
-URLs are never echoed, so an API key in an authenticated RPC URL cannot leak into logs.
+Environment: `TIMEOUT_SECONDS` sets the default timeout when `--timeout` is not passed (see `.env.example`).
+The tool reads it from the process environment — it does not load `.env` files itself; export it in your
+shell or CI before running.
+
+**Failure details**: the `DETAIL` column (also the JSON `detail` field) explains each failure:
+
+| Situation | Reported detail |
+| --- | --- |
+| Wrong chain behind the URL | `chain id mismatch (expected 1, got 11155111)` |
+| Node returned no `result` | `missing result in response` |
+| `result` is not a hex quantity | `invalid chain id in response` |
+| JSON-RPC error object | `rpc error: <message>` (truncated to 120 characters) |
+| HTTP status | `HTTP 429 Too Many Requests` — phrase taken from Python's local `HTTPStatus`, never from the server |
+| Network failure | `timeout after 5s`, `connection error (gaierror, errno -3)` |
+
+The request URL is never echoed, and transport-level diagnostics never repeat server-supplied text,
+so an API key in an authenticated RPC URL cannot leak into logs. JSON-RPC error messages returned by
+the node are the one exception — they are the most useful diagnostic when a provider rejects a call,
+and are shown truncated.
 
 ## Use with cron
 

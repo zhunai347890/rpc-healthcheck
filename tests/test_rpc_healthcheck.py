@@ -1,4 +1,6 @@
 """Unit tests for RPC checker data models and helpers (no network calls)."""
+import contextlib
+import io
 import json
 import os
 import socket
@@ -9,12 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.rpc_healthcheck import (
+    USER_AGENT,
     CheckResult,
     Endpoint,
     check,
     describe_exception,
     load_endpoints,
+    main,
     render_text,
+    resolve_timeout,
 )
 
 
@@ -165,6 +170,183 @@ class TestErrorDiagnostics(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("HTTP 503", result.detail)
         self.assertNotIn("KEY", result.detail)
+
+
+class TestConfigValidation(unittest.TestCase):
+    """A mistyped config must fail fast with exit 2, not mislabel healthy nodes."""
+
+    def _load(self, payload):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "endpoints.json"
+            p.write_text(json.dumps(payload), encoding="utf-8")
+            return load_endpoints(p)
+
+    def test_numeric_string_chain_id_is_accepted(self):
+        eps = self._load([
+            {"name": "quoted", "url": "https://rpc.example", "expected_chain_id": "11155111"}
+        ])
+        self.assertEqual(eps[0].expected_chain_id, 11155111)
+        self.assertIsInstance(eps[0].expected_chain_id, int)
+
+    def test_non_numeric_chain_id_is_rejected(self):
+        for bad in ("sepolia", "", -1, 0, 1.5, True, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self._load([
+                        {"name": "x", "url": "https://rpc.example", "expected_chain_id": bad}
+                    ])
+
+    def test_unknown_field_is_named_in_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._load([
+                {"name": "x", "url": "https://rpc.example", "expected_chain_id": 1, "timeout": 3}
+            ])
+        self.assertIn("timeout", str(ctx.exception))
+
+    def test_non_http_url_is_rejected_without_echoing_it(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._load([
+                {"name": "local", "url": "file:///etc/SECRETFILE", "expected_chain_id": 1}
+            ])
+        self.assertIn("http://", str(ctx.exception))
+        self.assertNotIn("SECRETFILE", str(ctx.exception))
+
+    def test_empty_config_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._load([])
+
+    def test_missing_name_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._load([{"url": "https://rpc.example", "expected_chain_id": 1}])
+
+    def test_unset_var_in_http_url_is_still_reported(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError) as ctx:
+                self._load([
+                    {"name": "p", "url": "https://rpc.example/${RPC_KEY}", "expected_chain_id": 1}
+                ])
+        self.assertIn("RPC_KEY", str(ctx.exception))
+
+
+class TestTimeoutResolution(unittest.TestCase):
+    def test_flag_wins_over_env(self):
+        with patch.dict(os.environ, {"TIMEOUT_SECONDS": "9"}):
+            self.assertEqual(resolve_timeout(2.5), 2.5)
+
+    def test_env_used_when_flag_absent(self):
+        with patch.dict(os.environ, {"TIMEOUT_SECONDS": " 9 "}):
+            self.assertEqual(resolve_timeout(None), 9.0)
+
+    def test_default_when_nothing_set(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(resolve_timeout(None), 5.0)
+
+    def test_invalid_values_raise(self):
+        for bad in ("abc", "0", "-3"):
+            with self.subTest(bad=bad):
+                with patch.dict(os.environ, {"TIMEOUT_SECONDS": bad}):
+                    with self.assertRaises(ValueError):
+                        resolve_timeout(None)
+        for bad in (0.0, -1.0):
+            with self.subTest(flag=bad):
+                with self.assertRaises(ValueError):
+                    resolve_timeout(bad)
+
+
+class TestCliValidation(unittest.TestCase):
+    @staticmethod
+    def _run(argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = main(argv)
+        return code, err.getvalue()
+
+    def test_empty_config_exits_2_even_in_strict_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "empty.json"
+            p.write_text("[]", encoding="utf-8")
+            code, err = self._run(["--config", str(p), "--strict"])
+        self.assertEqual(code, 2)
+        self.assertIn("no endpoints", err)
+
+    def test_non_positive_timeout_exits_2(self):
+        for bad in ("0", "-1"):
+            with self.subTest(bad=bad):
+                code, err = self._run(["--config", "examples/endpoints.json", "--timeout", bad])
+                self.assertEqual(code, 2)
+                self.assertIn("--timeout", err)
+
+    def test_zero_workers_exits_2(self):
+        code, err = self._run(["--config", "examples/endpoints.json", "--workers", "0"])
+        self.assertEqual(code, 2)
+        self.assertIn("--workers", err)
+
+
+class TestRequestHeaders(unittest.TestCase):
+    """Public WAFs block Python's default urllib agent with 403."""
+
+    def test_check_sends_descriptive_user_agent(self):
+        captured = {}
+        ok_payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": "0xaa36a7"}).encode()
+
+        def fake_urlopen(req, timeout=None):
+            captured["req"] = req
+            return _FakeResponse(ok_payload)
+
+        with patch("src.rpc_healthcheck.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = check(Endpoint("ep", "https://example.invalid/rpc", 11155111))
+        self.assertTrue(result.ok)
+        req = captured["req"]
+        self.assertEqual(req.get_header("User-agent"), USER_AGENT)
+        self.assertTrue(USER_AGENT.startswith("rpc-healthcheck/"))
+        self.assertNotIn("Python-urllib", USER_AGENT)
+        self.assertEqual(req.get_header("Content-type"), "application/json")
+
+    def test_check_sends_only_eth_chainid(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["body"] = json.loads(req.data.decode())
+            return _FakeResponse(json.dumps({"result": "0x1"}).encode())
+
+        with patch("src.rpc_healthcheck.urllib.request.urlopen", side_effect=fake_urlopen):
+            check(Endpoint("ep", "https://example.invalid/rpc", 1))
+        self.assertEqual(captured["body"]["method"], "eth_chainId")
+        self.assertEqual(captured["body"]["params"], [])
+
+    def test_shipped_example_configs_load(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("endpoints.json", "testnets.json"):
+            with self.subTest(config=name):
+                eps = load_endpoints(root / "examples" / name)
+                self.assertTrue(eps, f"{name} should define at least one endpoint")
+                for ep in eps:
+                    self.assertRegex(ep.url, r"^https://")
+                    self.assertGreater(ep.expected_chain_id, 0)
+
+
+class TestMismatchDiagnostics(unittest.TestCase):
+    @staticmethod
+    def _probe(response_body, expected=11155111):
+        payload = json.dumps(response_body).encode()
+        with patch("src.rpc_healthcheck.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+            return check(Endpoint("ep", "https://example.invalid/rpc", expected), timeout=1.0)
+
+    def test_mismatch_reports_expected_and_actual_chain(self):
+        result = self._probe({"jsonrpc": "2.0", "id": 1, "result": "0x1"})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.detail, "chain id mismatch (expected 11155111, got 1)")
+
+    def test_null_result_is_not_reported_as_mismatch(self):
+        result = self._probe({"jsonrpc": "2.0", "id": 1, "result": None})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.detail, "missing result in response")
+
+    def test_non_hex_result_is_not_echoed(self):
+        result = self._probe({"jsonrpc": "2.0", "id": 1, "result": "<html>SECRET</html>"})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.detail, "invalid chain id in response")
+        self.assertNotIn("SECRET", result.detail)
 
 
 if __name__ == "__main__":
